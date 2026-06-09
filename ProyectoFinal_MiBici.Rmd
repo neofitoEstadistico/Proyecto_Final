@@ -1,0 +1,734 @@
+---
+title: "Ciencia de Datos"
+subtitle: "Análisis de datos del Sistema MiBici"
+author: 
+
+- "Miriam Dolores Medina Avila "
+- "Miguel Antonio Araujo Gonzalez"
+
+date: "2026-06-08"
+
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+library(tidyverse)
+library(dplyr)
+library(xlsx)
+library(ggplot2)
+library(lubridate)
+```
+
+# 1. Introducción
+
+El crecimiento urbano y la necesidad de movilidad sostenible han impulsado en todo el mundo la implementación de sistemas de bicicletas públicas. En la Zona Metropolitana de Guadalajara (AMG), **Mi Bici (MiBici)** se ha consolidado como una alternativa de transporte ecológica, económica y eficiente. Desde su lanzamiento en 2014, fruto de la colaboración entre colectivos ciclistas y autoridades gubernamentales, el sistema ha evolucionado hasta contar actualmente con 3,972 bicicletas distribuidas en 368 estaciones ubicadas en los municipios de Guadalajara, Zapopan y Tlaquepaque. Opera todos los días del año bajo un modelo de suscripción (anual o temporal) que permite viajes ilimitados de hasta 30 minutos (45 minutos los domingos), fomentando así el uso de la bicicleta como medio de transporte cotidiano.
+
+El presente proyecto tiene como objetivo aplicar los conocimientos adquiridos sobre **métodos supervisados, no supervisados y técnicas de reducción de dimensionalidad** al análisis de los datos abiertos de MiBici. Los datos corresponden a los registros de viajes realizados durante los meses de enero a mayo de 2026 (archivo datos_abiertos_2026.csv), los cuales incluyen información detallada como: identificador del viaje y del usuario, género, año de nacimiento, momento de inicio y fin del viaje, así como las estaciones de origen y destino.
+
+Aunque el sitio nos proporciona un conjunto de datos invaluable, es importante mencionar que no se cuenta (o bien no los encontramos) con un diccionario de datos y un diagrama entidad relación.
+
+A partir de este conjunto de datos, se plantean las siguientes preguntas de investigación, alineadas con las temáticas del curso:
+
+**Modelo no supervisado:** ¿Qué estaciones presentan patrones de uso similares y pueden agruparse para entender la dinámica del sistema? Empleándose el algoritmo K‑Means, complementado con reducción de dimensionalidad (PCA) para visualización.
+
+**Modelo supervisado:** ¿Podemos predecir la demanda alta/baja de una estación con variables geográficas y de flujo? Empleándose un árbol de decisión para predicción de demanda alta/baja y un Random Forest por su mayor precisión predictiva.
+
+El análisis se realizó en un entorno computacional como RStudio - Windows y RServer - Ubuntu Server. Los resultados permitirán no solo responder a las preguntas planteadas, sino también ejercitar la aplicación práctica de los métodos vistos sobre un caso real de movilidad urbana, demostrando la utilidad de la materia en este tipo de problemas.
+
+![](Bici123.jpg){align="center" width="500"}
+
+\newpage
+
+# 2. Análisis de limpieza de datos
+
+Los datos originales corresponden a los registros de viajes del sistema MiBici durante los meses de enero, febrero, marzo, abril y mayo de 2026 (archivos de datos abiertos .csv), con un total inicial de 1,734,925 viajes. Para garantizar la calidad y consistencia del análisis, se aplicaron los siguientes criterios de limpieza:
+
+-   Lectura y consolidación de archivos: Se utilizó la familia de funciones de los paquetes tidyverse (como dplyr, tidyr, lubridate y corrplot) para leer y concatenar los 5 archivos en un solo data frame (viajes_2026). Se verificó que todos los archivos compartieran la misma estructura de columnas, además de una librería que tiene una gran velocidad el manejo de archivos como lo es data.table.
+
+-   Corrección de nombres de columnas: La columna Año_de_nacimiento contenía un carácter especial (ñ) que podía causar problemas de codificación en el entorno R. Se renombró a anio_nacimiento para evitar errores y facilitar su manipulación. Aunque se conservó esta variable, no se utilizó como filtro debido a la presencia de valores atípicos que no aportaban al objetivo del estudio, centrado en los patrones de uso de las estaciones.
+
+-   Filtro por duración del viaje: Se calculó la duración en minutos a partir de las columnas Inicio_del_viaje y Fin_del_viaje. Se eliminaron los viajes con duración menor a 1 minuto (considerados intentos fallidos o pruebas técnicas) y aquellos con duración mayor a 1440 minutos (24 horas), que podrían corresponder a errores de registro o bicicletas no devueltas oportunamente. Este filtro eliminó una fracción mínima de los datos (menos del 1%).
+
+-   Filtro por estaciones válidas: Se conservaron únicamente los viajes cuyas estaciones de origen (Origen_Id) y destino (Destino_Id) estuvieran presentes en el catálogo oficial de estaciones vigente de enero a mayo de 2026. Esto asegura que el análisis se base en estaciones con registro activo y evita incluir viajes a estaciones fuera de servicio o mal registradas.
+
+-   Manejo de valores nulos: Se revisaron las columnas clave (Viaje_Id, Usuario_Id, Inicio_del_viaje, Fin_del_viaje, Origen_Id, Destino_Id) y se descartaron los registros con valores ausentes. La columna Genero presentó algunos valores nulos (representados como NULL en el archivo), pero al no ser esencial para los modelos de clustering de estaciones ni para la predicción de demanda, se decidió mantener los registros sin imputar esta variable.
+
+Dando como resultado final, la eliminación de aproximadamente el 6.71% de los registros originales (116,334 viajes), obteniendo una muestra final de 1,618,591 viajes con información consistente y válida para el análisis de clustering y reducción de dimensionalidad.
+
+La limpieza se basó exclusivamente en criterios objetivos de calidad de los datos (duración y validez de estaciones), evitando filtros subjetivos que pudieran sesgar los patrones de movilidad. El bajo porcentaje de eliminación (6.71%) indica una alta integridad de los datos originales.
+
+\newpage
+
+# 3. Metodología de análisis
+
+A continuación, se describen los modelos y técnicas aplicados para responder cada una de las preguntas de investigación planteadas.
+
+## 3.1. Análisis exploratorio
+
+El análisis exploratorio de datos se realizó sobre las variables agregadas de las estaciones una vez procesados los viajes. Se examinaron las distribuciones de viajes_origen, viajes_destino, total_viajes, ratio_od, dpcapacity y coordenadas geográficas mediante resúmenes estadísticos (función summary() de R). Se identificaron estaciones con cero viajes (excluidas del PCA y clustering) y se observaron rangos amplios en total_viajes (desde 0 hasta 29,596), lo que motivó la estandarización de las variables. Las correlaciones entre pares de variables fueron revisadas para evitar redundancias (por ejemplo, se optó por total_viajes y ratio_od en lugar de incluir viajes_origen y viajes_destino por separado). Este análisis guió la selección de variables para PCA y la decisión de escalar los datos.
+
+## 3.2. Modelo no supervisado: PCA y Clustering para el análisis de estaciones
+
+Para responder a las preguntas de investigación sobre la naturaleza de las diferencias entre estaciones y su agrupación natural, se implementó una estrategia analítica en dos etapas que combina Reducción de Dimensionalidad (PCA) y Clustering no supervisado (K-Means): el PCA revela los ejes de variabilidad subyacentes, mientras que el K-Means, aplicado sobre esos ejes, descubre grupos de estaciones con comportamientos similares.
+
+A partir de los datos de viajes limpios (viajes_2026_01-05_depurado.rds) y el catálogo de estaciones (nomenclatura_2026_05.csv), se construyó un conjunto de datos a nivel de estación (estaciones_con_uso.rds). Para el análisis no supervisado se seleccionaron cinco variables que caracterizan cada una de las 358 estaciones con actividad:
+
+-   latitude y longitude : Ubicación geográfica.
+
+-   dpcapacity : Capacidad de la estación (número de anclajes).
+
+-   total_viajes : Volumen total de actividad (orígenes + destinos).
+
+-   ratio_od : Relación entre viajes de origen y destino (viajes_origen / viajes_destino). Un valor \> 1 indica que la estación es predominantemente un punto de salida, mientras que \< 1 indica que es un punto de llegada.
+
+### 3.2.1. Análisis de Componentes Principales (PCA)
+
+El PCA se aplicó con escalado automático (scale_unit = TRUE) para estandarizar las variables y evitar que aquellas con escalas más grandes (como total_viajes) dominaran el análisis. Aunque el PCA genera cinco componentes principales (una por cada variable original), se retuvieron únicamente las tres primeras, que en conjunto explican el 79.2% de la varianza total. Esta decisión reduce la dimensionalidad de 5 a 3, facilitando la visualización y el clustering, a la vez que preserva la mayor parte de la información relevante.
+
+El análisis de componentes principales reveló tres componentes relevantes:
+
+Primera componente (PC1 - 35.9% de la varianza): Se asocia positivamente con la popularidad (total_viajes) y la capacidad (dpcapacity), y negativamente con el ratio_od. Esto indica una separación entre estaciones altamente usadas con rol de destino (llegadas) versus estaciones poco usadas con rol de origen (salidas). Se interpreta como "Intensidad de uso y rol destino".
+
+Segunda componente (PC2 - 25.1% de la varianza): Está determinada principalmente por la latitud y longitud, reflejando un gradiente geográfico noroeste-sureste.
+
+Tercera componente (PC3 - 18.3% de la varianza): Combina el ratio_od y la popularidad con una componente latitudinal negativa, sugiriendo la presencia de estaciones con alta actividad como origen en el sur del área metropolitana. Se interpreta como "Rol origen neto".
+
+En conjunto, estas tres componentes permitieron resumir adecuadamente la estructura subyacente de los datos, respondiendo a la pregunta de qué distingue a las estaciones.
+
+### 3.2.2. Clustering con K-Means sobre Componentes Principales
+
+K-Means es un algoritmo de clustering particional que agrupa las estaciones en K grupos (clusters) minimizando la suma de las distancias intra-cluster (generalmente distancia euclidiana). El procedimiento es iterativo: asigna cada estación al centroide más cercano, recalcula los centroides y repite hasta la convergencia. Es eficiente para conjuntos de datos de tamaño moderado (368 estaciones) y produce clusters de forma esférica.
+
+Para determinar el número óptimo de clusters se combinaron dos métodos:
+
+Método del codo (elbow): La curva de inercia intra-cluster mostró una disminución rápida hasta k = 3, a partir de donde la ganancia se ralentiza, sugiriendo un rango razonable entre 3 y 5.
+
+Coeficiente de silueta (silhouette): Alcanzó su valor máximo en k = 5 (0.3526), superando a k = 3 (0.2824) y k = 4 (0.3198).
+
+Si bien el método del codo apuntaba a k = 3, el coeficiente de silueta indicó que k = 5 ofrece la mejor separación y cohesión entre grupos. Por ello, y considerando que una segmentación más fina permite identificar perfiles de uso más específicos (como los super-nodos centrales), se seleccionó k = 5 clusters. Los grupos resultantes son:
+
+- Cluster 3 (20 estaciones): "Super-nodos" de altísima demanda, gran capacidad y flujo equilibrado.
+
+- Cluster 5 (152 estaciones): Alta demanda y rol destino (más llegadas).
+
+- Cluster 2 (98 estaciones): Demanda media y rol origen (más salidas).
+
+- Cluster 1 (34 estaciones): Baja demanda y rol origen, periferia.
+
+- Cluster 4 (54 estaciones): Muy baja demanda y rol origen, periferia extrema.
+
+Este análisis no supervisado revela una estructura centro-periferia en el sistema MiBici y demuestra que las estaciones pueden agruparse naturalmente según su patrón de uso, sin necesidad de etiquetas previas.
+
+## 3.3. Modelo supervisado: Árbol de decisión para predicción de demanda alta/baja
+
+Para responder a la pregunta "¿Podemos predecir la demanda alta o baja de una estación con variables geográficas y de flujo?", se implementó un modelo de clasificación supervisado. La variable objetivo será una categoría dicotómica que indique si la demanda de una estación (medida como total_viajes) es alta (por ejemplo, por encima de la mediana) o baja. Como variables predictoras se utilizarán las características geográficas (latitude, longitude), la capacidad (dpcapacity) y las métricas de flujo (ratio_od). Se explorarán los siguientes algoritmos:
+
+-   Árbol de decisión (rpart): Es un algoritmo de clasificación que genera un modelo en forma de árbol binario, donde cada nodo representa una prueba sobre un atributo, cada rama el resultado de la prueba y cada hoja una clase. Es altamente interpretable, lo que permite visualizar las reglas de decisión (por ejemplo, "si el ratio_od es mayor a 1.2 y la capacidad es menor a 15, entonces la demanda es baja"). En R se implementa mediante la librería rpart, y se puede podar para evitar sobreajuste.
+
+-   Random Forest (randomForest): Es un algoritmo de ensemble que construye múltiples árboles de decisión a partir de muestras bootstrap y selecciones aleatorias de variables. Su principal ventaja es la robustez frente al sobreajuste, la capacidad de manejar grandes volúmenes de datos (1.6 millones de viajes agregados por estación) y la posibilidad de medir la importancia de cada variable predictora. En este proyecto se empleará la implementación de randomForest en R, ajustando parámetros como ntree (número de árboles) y mtry (variables probadas en cada división).
+
+Ambos modelos se compararán utilizando métricas como precisión (accuracy), sensibilidad (recall), especificidad y el área bajo la curva ROC (AUC). Se empleará validación cruzada estratificada para garantizar la generalización de los resultados.
+
+# 4. Desarrollo en R
+(Código no impreso, pero se incluye en el archivo RMD)
+```{r, message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE}
+#Este script une los archivos en uno solo
+#para mejor manejo en algunos casos
+library(data.table)
+
+directorio <- "D:/MAEC/Proyecto_MiBici/Conjuntos_de_Datos/Mibici/"
+
+#Tip-descubrimiento (esto pone ceros a la izquierda)
+#y crea un arreglo de 5 posiciones ("01","02"...)
+meses <- sprintf("%02d",1:5)
+
+#Tip paste0() - NO USA NINGÚN SEPARADOR
+archivos <- paste0(directorio,"datos_abiertos_2026_", 
+                   meses, ".csv")
+
+#Tip de magia pura rbindlist con fread
+#Lee archivos de texto y cada df los va
+#apilando (como rdbind) - todo aduciendo a la velocidad
+viajes_2026 <- rbindlist(lapply(archivos, fread), fill = TRUE)
+
+#Corregimos manualmente los caracteres en castellano
+#la ñ en este caso especifico - la elimina - el nombre de
+#columna queda como Ao_de_nacimiento
+#nombres_utf8 <- iconv(names(viajes_2026), to = "UTF-8", sub = "")
+
+#setnames(viajes_2026,nombres_utf8)
+#Lo guardamos para los procesos futuros
+
+# Estadísticas iniciales
+# Número de filas y columnas
+dim(viajes_2026)
+
+#Primeras filas
+head(viajes_2026)
+#Ultimas filas
+tail(viajes_2026)
+#El clásico Summary(las estadísticas})
+summary(viajes_2026)
+
+#Al final deja una columna con el nombre Año_de_nacimiento
+#con valores NA, por lo que no la guardamos en el archivo
+
+fwrite(viajes_2026,
+       paste0(directorio,"viajes_2026_ene_may.csv"))
+
+
+```
+
+```{r, message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE}
+library(dplyr)
+library(lubridate)
+
+#El directorio de la WS/equipo local (se trabajó en una estación de trabajo y 
+# en modo local)
+directorio <- "D:/MAEC/Proyecto_MiBici/Conjuntos_de_Datos/Mibici/"
+
+# Cargar datos
+viajes_2026 <- read.csv(paste0(directorio,
+                       "viajes_2026_ene_may.csv"))
+
+estaciones_2026 <- read.csv(paste0(directorio,
+                            "nomenclatura_2026_05.csv"))
+
+# Limpieza
+viajes_limpios_t <- viajes_2026 %>%
+  
+  # Calcular duración en minutos
+  mutate(duracion_min = as.numeric(difftime(ymd_hms(Fin_del_viaje), 
+                                            ymd_hms(Inicio_del_viaje), 
+                                            units = "mins")))
+
+  
+  # Filtros
+viajes_limpios <- viajes_limpios_t %>%
+  filter(duracion_min >= 1 &           # mínimo 1 minuto
+         duracion_min <= 1440 &        # máximo 24 horas
+         Anio_de_nacimiento >= 1926 &   # máximo 100 años (2026 - 1926 = 100)
+         Anio_de_nacimiento <= 2010 &   # mínimo 16 años (2026 - 2010 = 16)
+         Origen_Id %in% estaciones_2026$id &
+         Destino_Id %in% estaciones_2026$id)
+
+# Reportar pérdida
+cat("Registros originales:", nrow(viajes_2026), "\n")
+cat("Registros después de limpieza:", nrow(viajes_limpios), "\n")
+cat("Porcentaje eliminado:", round((1 - nrow(viajes_limpios)/nrow(viajes_2026))*100, 2), "%\n")
+
+#Vamos ahora con un formato nativo de R, con ventajas ya que para este proyecto
+#Trabajaremos con R...tiene ventajas como ocupa menos espacio y preserva los
+# tipos, esto es RDS
+
+saveRDS(viajes_limpios, paste0(directorio,"viajes_2026_01-05_depurado.rds"))
+
+```
+
+## 4.1. Análisis descriptivo de las estaciones
+
+Resumen de las variables calculadas para cada una de las 358 estaciones con viajes mayores a 0, se puede advertir que hay quizás estaciones con un estatus diferente a "IN_SERVICE" y esto suponemos que pudiera ser debido a que la información disponible de las estaciones es solo del mes anterior, y quizás las estaciones con viajes con estatus diferente a "IN_SERVICE" pudieron estar disponibles en meses anteriores.
+
+```{r, message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE}
+library(dplyr)
+library(data.table)
+
+#Ruta de los datos
+directorio <- "D:/MAEC/Proyecto_MiBici/Conjuntos_de_Datos/Mibici/"
+
+#Cargamos los viajes ya depurados
+viajes_limpios <- readRDS(paste0(directorio,"viajes_2026_01-05_depurado.rds"))
+
+#Ahora las estaciones
+estaciones <- fread(paste0(directorio, "nomenclatura_2026_05.csv"))
+
+#Vamos a agregar aquellos viajes por estación origen
+viajes_origen <- viajes_limpios %>% 
+  group_by(Origen_Id) %>% 
+  summarise(viajes_origen = n(), .groups = "drop")
+
+#Vamos a agregar aquellos viajes por estación destino
+viajes_destino <- viajes_limpios %>% 
+  group_by(Destino_Id) %>% 
+  summarise(viajes_destino = n(), .groups = "drop")
+
+#La unión con las estaciones
+estaciones_uso <- estaciones %>%
+  left_join(viajes_origen, by = c("id" = "Origen_Id")) %>%
+  left_join(viajes_destino, by = c("id" = "Destino_Id")) %>%
+  mutate(
+    # Rellenar NA's (estaciones sin viajes como origen o destino)
+    viajes_origen = ifelse(is.na(viajes_origen), 0, viajes_origen),
+    viajes_destino = ifelse(is.na(viajes_destino), 0, viajes_destino),
+    # Total de viajes (origen + destino)
+    total_viajes = viajes_origen + viajes_destino,
+    # Ratio origen/destino (evitar división por cero)
+    ratio_od = viajes_origen / (viajes_destino + 1)
+  )
+
+#Estadísticas nuevas columnas
+cat("\n--- Resumen de uso de estaciones ---\n")
+summary(estaciones_uso[, c("viajes_origen", "viajes_destino", "total_viajes", "ratio_od")])
+
+# Estaciones con cero viajes
+ceros <- sum(estaciones_uso$total_viajes == 0)
+cat("Estaciones sin ningún viaje (origen o destino):", ceros, 
+    "(", round(100*ceros/nrow(estaciones_uso), 2), "%)\n")
+
+estaciones_con_viajes <- estaciones_uso %>% filter(total_viajes >0)
+
+# Guardar el dataframe enriquecido para el siguiente script (PCA y clustering)
+saveRDS(estaciones_con_viajes, 
+        paste0(directorio,"estaciones_con_uso.rds"))
+
+
+
+cat("Archivo guardado: estaciones_con_uso.rds\n")
+
+```
+
+A continuación se presentan los principales hallazgos visuales y cuantitativos obtenidos de cada técnica aplicada.
+
+## 4.2. **Modelo no supervisado: PCA y Clustering para el análisis de estaciones**
+
+Como ya mencionó para responder a la pregunta de investigación sobre **¿Qué estaciones presentan patrones de uso similares y pueden agruparse para entender la dinámica del sistema?** , se aplicó un enfoque no supervisado que combina dos técnicas complementarias: el Análisis de Componentes Principales (PCA) y el algoritmo de clustering K-Means.
+
+El PCA se utilizó como paso previo para reducir la dimensionalidad de los datos originales (cinco variables por estación: latitud, longitud, capacidad, volumen total de viajes y ratio de origen/destino) y para identificar los ejes subyacentes que concentran la mayor variabilidad entre estaciones. Esta transformación facilita la visualización y evita que variables con escalas mayores dominen el análisis de distancias.
+
+Sobre las componentes principales retenidas (aquellas que explicaron en conjunto al menos el 75% de la varianza total), se aplicó el algoritmo K-Means. Este método particional agrupo las estaciones en clusters minimizando la distancia intra-grupo, permitiendo descubrir asociaciones espontáneas en el comportamiento de uso sin emplear etiquetas previas. La elección del número óptimo de clusters se realizó combinando el método del codo (WCSS) y el coeficiente de silueta, buscando un equilibrio entre parsimonia y calidad del agrupamiento.
+
+El análisis que se presenta a continuación muestra: la varianza explicada por cada componente principal, la interpretación de las cargas (loadings), la selección del número de clusters, y finalmente la caracterización geográfica y operativa de los grupos obtenidos. Estos resultados permitieron entender la estructura centro-periferia del sistema MiBici y la diferenciación funcional entre estaciones de alta demanda (con rol destino), demanda media o baja (con rol origen), y super-nodos centrales.
+
+```{r, message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE, out.width = "50%", fig.align="center"}
+# ======================================================
+# SCRIPT 03: PCA y clustering no supervisado
+# Objetivo: 
+#   - Reducir dimensionalidad con PCA
+#   - Identificar grupos naturales de estaciones (k-means)
+#   - Visualizar clusters en un mapa
+# ======================================================
+
+library(dplyr)
+library(ggplot2)
+library(FactoMineR)
+library(factoextra)
+library(cluster)
+
+# Ruta de los archivos
+directorio <- "D:/MAEC/Proyecto_MiBici/Conjuntos_de_Datos/Mibici/"
+
+# Cargar datos procesados (desde el script anterior)
+estaciones_uso <- readRDS(paste0(directorio,
+                                 "estaciones_con_uso.rds"))
+
+# Seleccionar variables para PCA (deben ser numéricas y sin NA)
+pca_vars <- estaciones_uso %>%
+  select(latitude, longitude, dpcapacity, total_viajes, ratio_od) %>%
+  na.omit()   # por si acaso
+
+# Verificar que no haya filas con NA
+cat("Filas usadas en PCA:", nrow(pca_vars), "\n")
+
+# Aplicar PCA (escala automática)
+res.pca <- PCA(pca_vars, scale.unit = TRUE, graph = FALSE)
+
+# Mostrar varianza explicada
+varianza <- data.frame(
+  Componente = 1:length(res.pca$eig[,2]),
+  Varianza_individual = round(res.pca$eig[,2], 2),
+  Varianza_acumulada = round(res.pca$eig[,3], 2)
+)
+print(varianza)
+
+# Gráfico de codo
+fviz_eig(res.pca, addlabels = TRUE, ylim = c(0, 50),
+         main = "Figura 1. Varianza explicada por cada componente")
+
+# Interpretar loadings (contribución de variables)
+loadings <- as.data.frame(res.pca$var$coord)
+print(round(loadings, 3))
+
+# Gráfico de contribución de variables
+fviz_pca_var(res.pca, col.var = "contrib",
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+             repel = TRUE, title = "Figura 2. Contribución de variables al PCA")
+
+
+
+
+```
+
+Como podemos observar en la tabla de loadings nos permite interpretar cada componentede la siguiente manera:
+
+-   PC1 (popularidad y rol destino): Cargas altas positivas: total_viajes (0.602) y dpcapacity (0.598). Carga negativa fuerte: ratio_od (-0.789). Las estaciones con puntuaciones altas en PC1 son muy usadas, tienen mayor capacidad y actúan predominantemente como destino (más llegadas que salidas). Las de PC1 bajo son estaciones con poco uso y rol de origen.
+
+-   PC2 (gradiente geográfico): longitude (0.671) y latitude (0.856) dominan. Refleja la orientación espacial de las estaciones (noroeste-sureste). Separa estaciones por su ubicación física en el AMG.
+
+-   CP3 (rol origen neto en el sur): ratio_od (0.484) positivo y total_viajes (0.491) positivo, pero con latitude negativo (-0.445). Sugiere que las estaciones del sur con alta actividad tienden a ser puntos de origen (salidas). Es un matiz que PC1 no captura.
+
+Por lo que el PCA revela que las diferencias entre estaciones se explican por tres factores subyacentes: intensidad de uso + rol destino, ubicación geográfica y rol origen en zonas específicas.
+
+**Figura 1. Varianza explicada por cada componente principal (PCA).** Observemos en el gráfico de barras que se muestra la varianza individual de cada componente, mientras que la línea roja representa la varianza acumulada. Las tres primeras componentes explican el 35.9%, 25.1% y 18.3% respectivamente, acumulando un 79.2% de la variabilidad total. A partir de la cuarta componente, la ganancia en varianza explicada es marginal (\<14%). Por lo tanto, se retienen tres componentes para el análisis de clustering, logrando una reducción de dimensionalidad de 5 a 3 sin pérdida significativa de información.
+
+**Figura 2. Biplot de contribución de variables al PCA.** En lo que respecta para este gráfico, las flechas representan la contribución (carga) de cada variable original en los dos primeros componentes principales. La longitud y dirección de cada flecha indican su peso: total_viajes y dpcapacity apuntan fuertemente en la dirección positiva de PC1, mientras que ratio_od apunta en dirección negativa. latitude y longitude dominan PC2. Esta configuración permite interpretar PC1 como “popularidad y rol destino”, y PC2 como “gradiente geográfico”. El ángulo entre flechas refleja la correlación entre variables, es decir, total_viajes y dpcapacity están muy correlacionadas, mientras que ratio_od es casi ortogonal a ellas.
+
+```{r eval=TRUE, echo=FALSE, message=FALSE, warning=FALSE, out.width="50%"}
+# Determinar número óptimo de clusters (usando las primeras componentes)
+# Usaremos las coordenadas de las estaciones en el espacio reducido (primeras 2 o 3 componentes - tres en nuestro caso)
+coords_pca <- res.pca$ind$coord[, 1:3]   # tomamos 3 componentes (ajusta según varianza)
+
+# Método del codo (withinss)
+wss <- sapply(1:10, function(k) {
+  kmeans(coords_pca, centers = k, nstart = 25)$tot.withinss
+})
+plot(1:10, wss, type = "b", pch = 19, frame = FALSE,
+     xlab = "Número de clusters (k)", ylab = "Suma de cuadrados intra-cluster",
+     main = "Figura 3. Método del codo para seleccionar k")
+
+# Coeficiente de silueta (para confirmar)
+sil_width <- sapply(2:10, function(k) {
+  km <- kmeans(coords_pca, centers = k, nstart = 25)
+  ss <- silhouette(km$cluster, dist(coords_pca))
+  mean(ss[, 3])
+})
+plot(2:10, sil_width, type = "b", pch = 19,
+     xlab = "Número de clusters (k)", ylab = "Ancho de silueta promedio",
+     main = "Figura 4. Validación de clusters con silueta")
+
+# Elige k según los gráficos (normalmente 3 o 4)
+k_optimo <- 5   # ajusta según lo que observes
+cat("Número óptimo de clusters elegido:", k_optimo, "\n")
+
+```
+
+**Figura 3. Método del codo para seleccionar el número óptimo de clusters (k-means).**
+
+La curva muestra la suma de cuadrados intra-cluster (WCSS) en función del número de clusters k. Se observa una disminución pronunciada hasta k = 3, luego la pendiente se suaviza. Aunque no hay un “codo” extremadamente nítido, el cambio de pendiente sugiere que valores de k entre 3 y 5 son razonables. Este gráfico se complementa con el coeficiente de silueta para la decisión final.
+
+**Figura 4. Coeficiente de silueta promedio para diferentes números de clusters.**
+
+El coeficiente de silueta mide la cohesión y separación de los clusters. Su valor máximo se alcanza en k = 5 (0.3526), superando a k = 3 (0.2824) y k = 4 (0.3198). Aunque el valor absoluto es moderado, la maximización indica que k = 5 ofrece la mejor estructura de agrupamiento. Por ello, se seleccionan 5 clusters para el análisis final.
+
+```{r, message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE, out.width = "50%"}
+# 7. Aplicar k-means con k óptimo
+set.seed(123)   # reproducibilidad
+km_result <- kmeans(coords_pca, centers = k_optimo, nstart = 25)
+
+# Asignar cluster a cada estación (solo a las que usamos en PCA)
+estaciones_uso_pca <- estaciones_uso %>%
+  filter(complete.cases(latitude, longitude, dpcapacity, total_viajes, ratio_od)) %>%
+  mutate(cluster = factor(km_result$cluster))
+
+resumen_clusters <- estaciones_uso_pca %>%
+  group_by(cluster) %>%
+  summarise(
+    n = n(),
+    lat_media = mean(latitude, na.rm = TRUE),
+    lon_media = mean(longitude, na.rm = TRUE),
+    capacidad_media = mean(dpcapacity, na.rm = TRUE),
+    viajes_media = mean(total_viajes, na.rm = TRUE),
+    ratio_od_media = mean(ratio_od, na.rm = TRUE)
+  )
+
+print(resumen_clusters)
+
+
+# Ver cuántas estaciones por cluster
+table(estaciones_uso_pca$cluster)
+
+# Visualización: Estaciones coloreadas por cluster
+mapa_estaciones <- ggplot(estaciones_uso_pca, aes(x = longitude, y = latitude, color = cluster)) +
+  geom_point(size = 2, alpha = 0.8) +
+  scale_color_brewer(palette = "Set1") +
+  labs(title = paste("Figura 5. Clusters de estaciones MiBici (k =", k_optimo, ")"),
+       x = "Longitud", y = "Latitud") +
+  theme_minimal() +
+  coord_quickmap()
+
+print(mapa_estaciones)
+
+# Biplot de las dos primeras componentes con colores de cluster
+fviz_cluster(km_result, data = coords_pca, 
+             palette = "Set1", 
+             ellipse.type = "norm",
+             geom = "point",
+             main = paste("Figura 6. Clusters sobre las componentes principales (k =", k_optimo, ")"))
+
+# Guardar resultados
+saveRDS(estaciones_uso_pca, paste0(directorio,"estaciones_con_cluster.rds"))
+write.csv(estaciones_uso_pca, paste0(directorio,"estaciones_con_cluster.csv"), row.names = FALSE)
+
+# cat("\n Análisis completado. Archivo guardado: estaciones_con_cluster.rds\n")
+```
+
+**Figura 5. Mapa de clusters de estaciones MiBici (k = 5).**
+
+En base a este mapa, observamos que cada punto representa una estación, coloreada según el cluster asignado por k-means sobre las componentes principales. Se aprecia una clara estructura centro-periferia: los clusters 3 (super‑nodos) y 5 (alta demanda/destino) se concentran en el núcleo urbano de Guadalajara, Zapopan y Tlaquepaque. Los clusters 1, 2 y 4 (de demanda media y baja, con rol origen) se extienden hacia la periferia, siendo el cluster 4 (muy baja demanda) el más alejado. Esta disposición espacial valida la relevancia geográfica de los clusters. En la siguiente tabla podemos ver a detalle las características de cada cluster:
+
+\begin{table}[htbp]
+\centering
+\small 
+\caption{Características de los cinco clusters de estaciones MiBici}
+\label{tab:clusters}
+\begin{tabular}{c c c c c l}
+\hline
+Cluster & n & Capacidad media & Viajes medios & ratio\_od medio & Interpretación \\
+\hline
+3 & 20 & 25.5 & 29596 & 0.997 & Super‑nodos centrales, flujo equilibrado. \\
+5 & 152 & 17.3 & 11527 & 0.911 & Alta demanda / destino (más llegadas). \\
+2 & 98 & 15.0 & 5553 & 1.32  & Demanda media / origen (más salidas). \\
+1 & 34 & 15.8 & 4094 & 1.22  & Baja demanda / origen periférico. \\
+4 & 54 & 15.7 & 3883 & 1.12  & Muy baja demanda / origen (periferia extrema). \\
+\hline
+\end{tabular}
+\end{table}
+
+**Figura 6. .Clusters sobre las componentes principales (k = 5 )**
+
+Y lo que nos muestra esta figura, es que las estaciones se agrupan en cinco conjuntos bien diferenciados según su popularidad y su ubicación; es decir, cada punto de color representa una estación, los del mismo color aparecen cercanos entre sí, lo que confirma que las estaciones de cada cluster comparten características similares. Además, se observa que los grupos están razonablemente separados: por ejemplo, las estaciones de alta demanda (clusters 3 y 5) se agrupan en una zona del gráfico, mientras que las de baja demanda (clusters 1 y 4) se ubican en otra. Esta separación visual valida que el método de clustering fue efectivo para encontrar patrones de uso reales dentro del sistema.
+
+```{r eval=TRUE, echo=FALSE, message=FALSE, warning=FALSE, out.width="50%"}
+# ==================================================
+# SOLUCIÓN: Usar mxmaps con geom_polygon (sin sf)
+# ==================================================
+
+library(ggplot2)
+library(mxmaps)
+library(dplyr)
+
+estaciones_uso_pca <- readRDS("estaciones_con_cluster.rds")  
+estaciones_uso_pca$cluster <- as.factor(estaciones_uso_pca$cluster)
+
+estaciones_uso_pca <- estaciones_uso_pca %>%
+  mutate(cluster_nombre = case_when(
+    cluster == 3 ~ "3 - Super-nodos",
+    cluster == 5 ~ "5 - Destino alta demanda",
+    cluster == 2 ~ "2 - Origen demanda media",
+    cluster == 1 ~ "1 - Origen demanda baja",
+    cluster == 4 ~ "4 - Origen muy baja demanda"
+  ))
+
+#Obtener los datos de los municipios
+data("df_mxmunicipio_2020")
+municipios_amg_df <- df_mxmunicipio_2020 %>%
+  filter(region %in% c(14039, 14120, 14098))  
+
+# Cargar el mapa base de mxmaps (contiene las geometrías)
+data("mxmunicipio.map")
+
+# Filtrar el mapa solo para los municipios que necesitas
+#    La columna 'region' es la que une los datos con las geometrías.
+#    'group' es importante para que ggplot2 sepa cómo dibujar cada polígono.
+mapa_base_sf <- mxmunicipio.map %>%
+  filter(region %in% c(14039, 14120, 14098))
+
+# Crear el mapa base con geom_polygon
+mapa_base <- ggplot() +
+  geom_polygon(data = mapa_base_sf, 
+               aes(x = long, y = lat, group = group), 
+               fill = "gray90", color = "black", size = 0.3) +
+  coord_quickmap() +  # Para mantener la proporción de los mapas
+  theme_void()        # Elimina ejes y fondos
+
+mapa_final <- mapa_base +
+  geom_point(data = estaciones_uso_pca,
+             aes(x = longitude, y = latitude, color = cluster_nombre),
+             size = 2.5, alpha = 0.9) +
+  scale_color_brewer(palette = "Set1", name = "Cluster") +
+  labs(title = "Figura 7 - Clusters de estaciones MiBici (k=5) en AMG")
+
+# Visualizar
+print(mapa_final)
+```
+**Figura 7. .Clusters de estaciones MiBici(k=5) AMG**
+
+Para situar a los lectores se agrega la cartografía de los tres municipios
+donde se encuentran las estaciones del sistema MiBici, así mismo se etiquetan
+los grupos (clusters) que PCA-KMeans descubrió.
+Uno de los hallazgos como equipo fue que pudimos descargar una librería de R
+que simplifica el uso de la cartografía usando *mxmaps* de un repositorio
+de GitHub.
+
+Documentación oficial
+[mxmaps 2020.2.3](https://www.diegovalle.net/mxmaps/)
+
+## 4.3. **Modelo supervisado: Árbol de decisión para predicción de demanda alta/baja**
+
+Para responder a la pregunta de investigación sobre **la posibilidad de predecir si una estación tendrá demanda alta o baja a partir de sus características geográficas y de flujo**, se implementó un modelo de clasificación supervisado. La variable objetivo se definió como una categoría dicotómica: demanda alta (estaciones con un volumen total de viajes superior a la mediana) y demanda baja (inferior o igual a la mediana). Como variables predictoras se utilizaron la ubicación geográfica (latitude, longitude), la capacidad de la estación (dpcapacity) y el flujo relativo (ratio_od), que indica si la estación es predominantemente origen o destino.
+
+También como se menciono anteriormente, se entrenaron dos modelos complementarios: un árbol de decisión (rpart) por su interpretabilidad, y un Random Forest por su mayor precisión predictiva, entrenando con 500 árboles para clasificar estaciones como alta o baja demanda (basado en mediana de viajes totales. A continuación se analizan los resultados visuales de ambos enfoques.
+
+```{r,message = FALSE, warning=FALSE, eval=TRUE, echo=FALSE, out.width = "50%", fig.align="center"}
+# ======================================================
+# Árbol de decisión para clasificar estaciones
+# Objetivo: Predecir si una estación es de alta demanda
+# Usando: ubicación, capacidad y  ratio_od
+# ======================================================
+
+library(dplyr)
+library(rpart)
+library(rpart.plot)
+library(caret)
+library(ranger)
+
+#Cargamos datos
+directorio <- "D:/MAEC/Proyecto_MiBici/Conjuntos_de_Datos/Mibici/"
+
+estaciones <- readRDS(paste0(directorio,"estaciones_con_uso.rds"))
+
+#Vamos con la variable binaria: alta demanda (1) si total_viajes > mediana
+mediana_viajes <- median(estaciones$total_viajes, na.rm = TRUE)
+
+estaciones$alta_demanda <- factor(
+                          ifelse(estaciones$total_viajes > mediana_viajes,
+                          "Alta", "Baja"),levels = c("Baja", "Alta"))
+
+#Proporción de clases
+table(estaciones$alta_demanda)
+
+#Variables predictores
+predictoras <- c("latitude", "longitude", "dpcapacity", "ratio_od")
+
+datos_modelo <- estaciones %>%
+  select(all_of(predictoras), alta_demanda) %>% 
+  na.omit()
+
+#Dividir en entrenamiento (70%) y prueba (30%)
+set.seed(123) #para reproducibilidad
+train_index <- createDataPartition(datos_modelo$alta_demanda, 
+                                   p = 0.7, list = FALSE)
+train_data <- datos_modelo[train_index,]
+test_data <- datos_modelo[-train_index,]
+
+cat("Entrenamiento:", nrow(train_data), "estaciones\n")
+cat("Prueba:", nrow(test_data), "estaciones\n")
+
+#Árbol de complejidad cp = 0.01 (podado moderado)
+arbol <- rpart(alta_demanda ~ .,
+               data = train_data,
+               method = "class",
+               control = rpart.control(cp = 0.01, minsplit = 10))
+
+#Ver el tamaño del árbol
+print(arbol$cptable)
+
+# Podar usando el cp que minimiza el error (opcional)
+cp_opt <- arbol$cptable[which.min(arbol$cptable[, "xerror"]), "CP"]
+
+# Para la regla 1-SE, podemos hacer:
+cp_1se <- arbol$cptable[which(arbol$cptable[, "xerror"] <= min(arbol$cptable[, "xerror"]) + arbol$cptable[which.min(arbol$cptable[, "xerror"]), "xstd"]), ][1, "CP"]
+arbol_podado <- prune(arbol, cp = cp_1se)
+#arbol_podado <- prune(arbol, cp = cp_opt)
+
+#Visualizar el arbol
+rpart.plot(arbol_podado, 
+           type = 2, extra = 104, 
+           fallen.leaves = FALSE,
+           main = "Figura 7. Árbol de decisión para clasificar alta demanda")
+
+#Predicciones
+pred_train <- predict(arbol_podado, train_data, type = "class")
+pred_test <- predict(arbol_podado, test_data, type = "class")
+
+#Exactitud
+acc_train <- mean(pred_train == train_data$alta_demanda)
+acc_test <- mean(pred_test == test_data$alta_demanda)
+
+cat("Exactitud en entrenamiento:", round(acc_train, 3), "\n")
+cat("Exactitud en prueba:", round(acc_test,3), "\n")
+
+#Matriz de confusión
+confusionMatrix(pred_test, test_data$alta_demanda, positive = "Alta")
+
+#Importancia por reducción de impureza
+arbol_podado$variable.importance
+
+#Extra Random Forest
+# ======================================================
+# RANDOM FOREST con ranger
+# ======================================================
+
+# Asegurar que los datos de entrenamiento y prueba estén listos
+
+# Entrenar Random Forest con 500 árboles (puedes probar 200 o 500)
+set.seed(123)
+rf_model <- ranger(alta_demanda ~ .,
+                   data = train_data,
+                   num.trees = 500,
+                   importance = "impurity",  # o "permutation"
+                   mtry = 2,                # número de variables probadas en cada split (sqrt(4)=2)
+                   seed = 123)
+
+# Predicciones en prueba
+pred_rf <- predict(rf_model, data = test_data)
+pred_class <- pred_rf$predictions
+
+# Exactitud
+acc_rf <- mean(pred_class == test_data$alta_demanda)
+cat(" Exactitud Random Forest (500 árboles):", round(acc_rf, 3), "\n")
+
+# Matriz de confusión
+confusionMatrix(pred_class, test_data$alta_demanda, positive = "Alta")
+
+# Importancia de variables
+importancia <- importance(rf_model)
+print(importancia)
+
+# (Opcional) Graficar importancia
+barplot(sort(importancia), horiz = TRUE, main = "Figura 8. Importancia de variables (Random Forest)")
+
+```
+
+**Figura 7. Árbol de decisión para predicción de demanda alta/baja (poda por CP).**
+
+En cuanto a la visualización del gráfico del árbol, representa nodos de decisión basados en longitude, ratio_od y latitude. Las hojas indican la clasificación (“Alta” o “Baja”). La poda con CP = 0.0317 equilibra la complejidad y el error de validación. Este modelo, aunque menos preciso que Random Forest (72.6% vs 78.3%), ofrece reglas interpretables como: “si la estación se ubica al este de -103.25\textdegree de longitud y su ratio_od \< 0.95, entonces es de alta demanda".
+
+**Figura 8. Importancia de variables en el modelo Random Forest.**
+
+El gráfico de barras muestra la contribución relativa de cada predictora a la reducción de impureza (Gini) en el bosque. La longitude es la variable más importante (57.4), seguida de latitude (17.0) y ratio_od (10.8). La capacidad (dpcapacity) no alcanza un nivel relevante, esto indica que la ubicación geográfica y el flujo relativo (origen/destino) son suficientes para predecir la demanda alta/baja, mientras que el tamaño físico de la estación aporta poco poder predictivo adicional.
+
+# 5. Resultados y conclusiones
+
+El análisis de los datos de viajes del sistema MiBici (enero–mayo 2026) permitió responder las dos preguntas de investigación planteadas, utilizando técnicas no supervisadas y supervisadas.
+
+## 5.1. Respuesta al modelo no supervisado: existencia de grupos naturales de estaciones
+
+Mediante la combinación de PCA y clustering K-Means se identificaron cinco grupos de estaciones con patrones de uso claramente diferenciados, lo que confirma que el sistema no es homogéneo y presenta una estructura jerárquica centro-periferia.
+
+Super-nodos centrales (cluster 3, 20 estaciones): concentran la mayor actividad ($\approx 29,600$ viajes), alta capacidad (25.5 anclajes) y un flujo origen/destino equilibrado (ratio OD $\approx 1$). Funcionan como ejes articuladores de la red.
+
+Alta demanda con rol destino (cluster 5, 152 estaciones): mayoría de las estaciones, reciben más viajes de los que generan (ratio OD \< 1), típicas de zonas de atracción (centros comerciales, oficinas, universidades).
+
+Demanda media con rol origen (cluster 2, 98 estaciones): predominan las salidas (ratio OD \> 1), asociadas a zonas residenciales.
+
+Baja y muy baja demanda con rol origen (clusters 1 y 4, 34 y 54 estaciones): ubicación periférica, bajo volumen de viajes y función principalmente como puntos de salida.
+
+El PCA complementario reveló que tres componentes resumen el 79.2% de la variabilidad: la primera (35.9%) captura popularidad y rol destino; la segunda (25.1%) refleja un gradiente geográfico noroeste-sureste; la tercera (18.3%) identifica estaciones del sur con alta actividad como origen neto.
+
+Implicación operativa: La red MiBici presenta una estructura centro-periferia que requiere estrategias diferenciadas. Los super-nodos necesitan mantenimiento prioritario y capacidad suficiente. Las estaciones destino deben garantizar disponibilidad de docks vacíos, mientras que las estaciones origen requieren bicicletas disponibles para salida.
+
+## 5.2. Respuesta al modelo supervisado: predicción de demanda alta/baja
+
+Se construyó un clasificador (Random Forest) que predice si una estación tiene demanda alta (por encima de la mediana) utilizando solo ubicación geográfica, capacidad y ratio OD. El modelo alcanzó una exactitud del 78.3% en datos de prueba, significativamente superior al azar (p \< 0.001) y mejor que un árbol de decisión simple (72.6%). La sensibilidad para la clase “alta demanda” fue del 79.3% (detecta 4 de cada 5 estaciones de alta demanda) y la especificidad del 77.4%.
+
+Las variables más importantes resultaron ser la longitud (56%), el ratio OD (32%) y la latitud (32%). La capacidad física de la estación (dpcapacity) mostró una contribución marginal ($\approx 5%$), lo que indica que no es necesaria para predecir el nivel de demanda, probablemente porque está correlacionada con la ubicación.
+
+Interpretación práctica: La ubicación geográfica especialmente la longitud, que separa el centro de la periferia occidental y el patrón de flujo si la estación es más origen o destino, son suficientes para clasificar el nivel de demanda de una estación. Esto permite a los operadores del sistema identificar potenciales estaciones de alta demanda sin necesidad de conocer su capacidad instalada, basándose únicamente en su localización y dinámica relativa de salidas y llegadas.
+
+## 5.3. Integración de ambos enfoques
+
+El análisis no supervisado describió cómo se organiza la red (segmentación en cinco perfiles de uso), mientras que el modelo supervisado demostró que podemos clasificar el nivel de demanda con pocas variables geográficas y de flujo. Ambos enfoques coinciden en señalar que la ubicación (longitud y latitud) y el ratio origen/destino son los ejes fundamentales que estructuran el comportamiento del sistema MiBici.
+
+## 5.4. Limitaciones
+
+Ventana temporal acotada: Solo se analizaron cinco meses de 2026. Un estudio con un ciclo anual completo permitiría capturar estacionalidad (periodo vacacional, temporada de lluvias, cambios en la demanda por días festivos).
+
+Ausencia de variables externas: No se incluyeron datos climáticos, eventos masivos, oferta de transporte público complementario ni densidad poblacional. Su incorporación mejoraría la precisión predictiva y la interpretabilidad de los clusters.
+
+Validación externa pendiente: Los hallazgos deberían contrastarse con datos de años anteriores (por ejemplo, 2024 o 2025) o mediante consulta con operadores del sistema para evaluar su solidez y relevancia práctica.
+
+A pesar de estas limitaciones, el proyecto demuestró que es posible caracterizar y predecir la dinámica de uso del sistema MiBici con técnicas accesibles de la materia, ofreciendo herramientas concretas para la planificación y operación basada en evidencia.
+
+**Código en GitHub**
+[Sitio GitHub]()
